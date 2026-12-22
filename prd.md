@@ -5,7 +5,7 @@
 **Jenis:** AI-powered modular terminal application (TUI)  
 **Bahasa:** Rust  
 **TUI framework:** Ratatui  
-**Versi dokumen:** 1.2  
+**Versi dokumen:** 1.3  
 **Status:** Draft, arsitektur dua core: AI Core dan Plugin Manager  
 **Tanggal:** 2026-12-22
 
@@ -415,11 +415,6 @@ Versi awal diterima apabila:
 8. Navigasi utama menggunakan slash command.
 9. Prioritas versi pertama adalah modularitas, keamanan, stabilitas, dan efisiensi.
 
----
-**Dokumen:** FELINO AI TERMINAL PRD  
-**Versi:** 1.2  
-**Status:** Draft untuk implementasi
-
 ## 18. Configuration Manager dan Secret Management
 
 FELINO menyediakan satu sistem konfigurasi terpusat agar pengguna tidak perlu mengedit banyak file secara manual. Configuration Manager membaca konfigurasi aplikasi, provider AI, modul, dan MCP Server, sementara Secret Manager menangani credential secara terpisah.
@@ -599,7 +594,6 @@ Struktur ini menunjukkan tanggung jawab logis. Implementasi dapat disesuaikan sa
 6. Modul tidak boleh membaca file credential secara mandiri; akses secret melalui interface aplikasi.
 7. Plugin eksternal yang dapat diunduh atau dieksekusi dinamis berada di luar scope versi 1.0 dan memerlukan desain keamanan tersendiri.
 
-
 ## 24. Arsitektur Final: Dua Core Utama
 
 Keputusan ini menjadi dasar arsitektur FELINO AI TERMINAL versi 1.0 dan menggantikan penyebutan Module Manager sebagai core terpisah.
@@ -693,7 +687,17 @@ Plugin memiliki dua jalur penggunaan:
 6. TUI dan Command Router tetap menjadi lapisan infrastruktur.
 7. Plugin yang gagal tidak menghentikan AI Core, Plugin Manager, atau aplikasi utama.
 
+## 25. Dokumentasi Pendamping
+
+Dokumentasi perilaku agent dan skill plugin disimpan terpisah agar mudah dirawat:
+
+- **agent.md** — peran, batasan, dan alur kerja AI Core (agent) FELINO.
+- **skill.md** — daftar skill/plugin yang tersedia, command, tool, dan kebijakan persetujuan.
+
+Kedua dokumen ini melengkapi PRD ini dan harus diperbarui ketika menambah atau mengubah plugin.
+
 ---
+
 **Dokumen:** FELINO AI TERMINAL PRD  
-**Versi:** 1.2  
+**Versi:** 1.3  
 **Status:** Draft arsitektur dua core untuk implementasi
