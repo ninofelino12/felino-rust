@@ -233,6 +233,81 @@ fn is_ident(s: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+enum MetaAction {
+    Sql(String),
+    Done(String),
+}
+
+fn parse_table_ref(arg: &str, default_schema: Option<&str>) -> (Option<String>, String) {
+    let arg = arg.trim().trim_matches('"');
+    if let Some((s, t)) = arg.split_once('.') {
+        (Some(s.to_string()), t.trim_matches('"').to_string())
+    } else {
+        (default_schema.map(str::to_string), arg.to_string())
+    }
+}
+
+fn list_tables_sql(pattern: Option<&str>, schema_selected: Option<&str>) -> String {
+    let mut where_clauses = vec!["table_type = 'BASE TABLE'".to_string()];
+    if let Some(s) = schema_selected.filter(|x| is_ident(x)) {
+        where_clauses.push(format!("table_schema = '{}'", s.replace('\'', "''")));
+    } else {
+        where_clauses.push("table_schema NOT IN ('pg_catalog','information_schema')".to_string());
+    }
+    if let Some(p) = pattern {
+        let mut like = p.replace('*', "%");
+        if !like.contains('%') && !like.contains('_') {
+            like = format!("%{}%", like);
+        }
+        where_clauses.push(format!("table_name LIKE '{}'", like.replace('\'', "''")));
+    }
+    format!(
+        "SELECT table_schema, table_name FROM information_schema.tables WHERE {} ORDER BY table_schema, table_name",
+        where_clauses.join(" AND ")
+    )
+}
+
+fn describe_table_sql(schema: Option<&str>, table: &str) -> String {
+    let mut where_clauses = vec![format!("table_name = '{}'", table.replace('\'', "''"))];
+    if let Some(s) = schema.filter(|x| is_ident(x)) {
+        where_clauses.push(format!("table_schema = '{}'", s.replace('\'', "''")));
+    }
+    format!(
+        "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE {} ORDER BY ordinal_position",
+        where_clauses.join(" AND ")
+    )
+}
+
+fn meta_command(input: &str, schema: Option<&str>) -> Result<MetaAction, String> {
+    let mut parts = input.split_whitespace();
+    let cmd = parts.next().unwrap_or("");
+    let arg = parts.collect::<Vec<_>>().join(" ");
+    match cmd {
+        "\\?" | "\\help" => Ok(MetaAction::Done(
+            "psql meta commands:\n  \\l            list databases\n  \\dn           list schemas\n  \\dt [pattern]  list tables\n  \\d [name]     describe table (or list tables)\n  \\d+ [name]    same as \\d".to_string(),
+        )),
+        "\\l" => Ok(MetaAction::Sql(
+            "SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname".to_string(),
+        )),
+        "\\dn" => Ok(MetaAction::Sql(
+            "SELECT schema_name FROM information_schema.schemata ORDER BY schema_name".to_string(),
+        )),
+        "\\dt" => Ok(MetaAction::Sql(list_tables_sql(
+            if arg.is_empty() { None } else { Some(&arg) },
+            schema,
+        ))),
+        "\\d" | "\\d+" => {
+            if arg.is_empty() {
+                Ok(MetaAction::Sql(list_tables_sql(None, schema)))
+            } else {
+                let (sch, tbl) = parse_table_ref(&arg, schema);
+                Ok(MetaAction::Sql(describe_table_sql(sch.as_deref(), &tbl)))
+            }
+        }
+        _ => Err(format!("Unknown meta command: {}", cmd)),
+    }
+}
+
 fn extract_sql(command: &str, args: &str) -> String {
     let args = args.trim();
     if command == "neon_query" {
@@ -264,7 +339,14 @@ impl Plugin for NeonPlugin {
     async fn initialize(&mut self, _ctx: &PluginContext) -> anyhow::Result<()> { self.enabled = true; Ok(()) }
     async fn execute(&self, command: &str, args: &str, _ctx: &PluginContext) -> anyhow::Result<String> {
         let trimmed = args.trim();
-        let sql = if trimmed.eq_ignore_ascii_case("ls") {
+        let schema_env = env::var("FELINO_NEON_SCHEMA").ok();
+        let sql = if trimmed.starts_with('\\') {
+            match meta_command(trimmed, schema_env.as_deref()) {
+                Ok(MetaAction::Sql(s)) => s,
+                Ok(MetaAction::Done(s)) => return Ok(s),
+                Err(e) => return Err(anyhow::anyhow!(e)),
+            }
+        } else if trimmed.eq_ignore_ascii_case("ls") {
             let schema = env::var("FELINO_NEON_SCHEMA").ok();
             match schema {
                 Some(s) if is_ident(&s) => {

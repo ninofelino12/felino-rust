@@ -144,10 +144,20 @@ impl App {
         let mut chat = ChatLog::new();
         chat.push("FELINO AI TERMINAL ready. Type /help".to_string());
 
+        let mut input = InputState::new();
+        let hist_path = dirs_config().join("history.txt");
+        if let Ok(content) = std::fs::read_to_string(&hist_path) {
+            for l in content.lines() {
+                if !l.trim().is_empty() {
+                    input.add_history(l.to_string());
+                }
+            }
+        }
+
         Ok(Self {
             config,
             chat,
-            input: InputState::new(),
+            input,
             registry,
             tools,
             ctx,
@@ -532,6 +542,8 @@ impl App {
                         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                             self.should_quit = true;
                         }
+                        KeyCode::Up => self.input.history_up(),
+                        KeyCode::Down => self.input.history_down(),
                         KeyCode::Char(c) => self.input.push(c),
                         KeyCode::Backspace => self.input.backspace(),
                         KeyCode::Delete => self.input.delete(),
@@ -560,6 +572,13 @@ impl App {
                         KeyCode::End => self.input.move_end(),
                         KeyCode::Enter => {
                             let line = self.input.buffer.clone();
+                            self.input.add_history(line.clone());
+                            let dir = dirs_config();
+                            let _ = std::fs::create_dir_all(&dir);
+                            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("history.txt")) {
+                                use std::io::Write;
+                                let _ = writeln!(f, "{}", line.trim());
+                            }
                             self.input.clear();
                             self.chat_auto_scroll = true;
                             self.chat_hscroll = 0;
@@ -658,6 +677,14 @@ impl App {
                         Ok(r) => {
                             if p == "neon" {
                                 self.push_neon_result(&r);
+                            } else if p == "shell" {
+                                if r.trim().is_empty() {
+                                    self.chat.push(String::new());
+                                } else {
+                                    for line in r.lines() {
+                                        self.chat.push(line.to_string());
+                                    }
+                                }
                             } else {
                                 self.chat.push(r);
                             }
@@ -759,6 +786,14 @@ impl App {
                         Ok(r) => {
                             if cmd == "/neon" {
                                 self.push_neon_result(&r);
+                            } else if cmd == "/shell" {
+                                if r.trim().is_empty() {
+                                    self.chat.push(String::new());
+                                } else {
+                                    for line in r.lines() {
+                                        self.chat.push(line.to_string());
+                                    }
+                                }
                             } else {
                                 self.chat.push(r);
                             }
