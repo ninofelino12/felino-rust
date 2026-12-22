@@ -31,9 +31,15 @@ pub struct ModelPicker {
     pub selected: usize,
 }
 
+pub struct NeonSchemaPicker {
+    pub schemas: Vec<String>,
+    pub selected: usize,
+}
+
 pub enum PendingResult {
     Ai(Result<String, String>),
     Models(Result<Vec<String>, String>),
+    NeonSchemas(Result<Vec<String>, String>),
 }
 
 impl std::fmt::Debug for Mode {
@@ -61,10 +67,15 @@ pub struct App {
     pub should_quit: bool,
     pub palette: Vec<&'static str>,
     pub model_picker: Option<ModelPicker>,
+    pub neon_schema_picker: Option<NeonSchemaPicker>,
+    pub neon_schema: Option<String>,
     pub api_key_prompt: Option<String>,
     pub busy: bool,
     pub spinner: usize,
     pub pending: Option<tokio::sync::mpsc::UnboundedReceiver<PendingResult>>,
+    pub chat_vscroll: usize,
+    pub chat_hscroll: usize,
+    pub chat_auto_scroll: bool,
     pub current_tool: Option<String>,
     pub tool_status: std::sync::Arc<tokio::sync::Mutex<Option<String>>>,
 }
@@ -145,10 +156,15 @@ impl App {
             should_quit: false,
             palette: menu::filter(""),
             model_picker: None,
+            neon_schema_picker: None,
+            neon_schema: None,
             api_key_prompt: None,
             busy: false,
             spinner: 0,
             pending: None,
+            chat_vscroll: 0,
+            chat_hscroll: 0,
+            chat_auto_scroll: true,
             approval_pending: false,
             approval_request: None,
             current_tool: None,
@@ -198,6 +214,16 @@ impl App {
                             }
                         }
                         PendingResult::Models(Err(e)) => self.chat.push(format!("Error listing models: {}", e)),
+                        PendingResult::NeonSchemas(Ok(mut schemas)) => {
+                            schemas.sort();
+                            if schemas.is_empty() {
+                                self.chat.push("No Neon schemas found".to_string());
+                            } else {
+                                self.neon_schema_picker = Some(NeonSchemaPicker { schemas, selected: 0 });
+                                self.chat.push("Neon schema picker opened. Use Up/Down, Enter to select, Esc to cancel.".to_string());
+                            }
+                        }
+                        PendingResult::NeonSchemas(Err(e)) => self.chat.push(format!("Error listing Neon schemas: {}", e)),
                     }
                     self.pending = None;
                     self.busy = false;
@@ -212,22 +238,30 @@ impl App {
                 self.current_tool = None;
             }
 
+            if self.chat_auto_scroll {
+                let size = terminal.size().unwrap_or_default();
+                let (main_area, _, _) = layout::main_layout(size);
+                let height = main_area.height as usize;
+                let total = self.chat.lines.len();
+                self.chat_vscroll = total.saturating_sub(height);
+            }
+
             terminal.draw(|f| {
                 let (main_area, input_area, status_area) = layout::main_layout(f.size());
                 // chat
-                let text = Text::from(
-                    self.chat.lines.iter().map(|l| Line::from(l.clone())).collect::<Vec<_>>()
-                );
+                let text = Text::from(self.chat.lines.clone());
                 let chat_widget = Paragraph::new(text)
                     .block(Block::default().borders(Borders::ALL).title("FELINO"))
-                    .wrap(Wrap { trim: false })
-                    .scroll((self.chat.lines.len().saturating_sub(main_area.height as usize) as u16, 0));
+                    .scroll((self.chat_vscroll as u16, self.chat_hscroll as u16));
                 f.render_widget(chat_widget, main_area);
 
                 // palette / footer status
                 {
                     let mut parts: Vec<String> = Vec::new();
                     parts.push(format!("Mode: {:?}", self.mode));
+                    if let Some(s) = &self.neon_schema {
+                        parts.push(format!("Neon schema: {}", s));
+                    }
                     if self.busy {
                         let spinner_frames = ["|", "/", "-", "\\"];
                         let spin = spinner_frames[self.spinner % spinner_frames.len()];
@@ -310,6 +344,33 @@ impl App {
                     f.render_widget(para, rect);
                 }
 
+                // neon schema picker overlay
+                if let Some(picker) = &self.neon_schema_picker {
+                    let area = f.size();
+                    let width = (area.width * 3 / 4).max(40).min(area.width);
+                    let height = (area.height * 3 / 4).max(10).min(area.height);
+                    let x = (area.width.saturating_sub(width)) / 2;
+                    let y = (area.height.saturating_sub(height)) / 2;
+                    let rect = Rect::new(x, y, width, height);
+                    f.render_widget(ratatui::widgets::Clear, rect);
+                    let visible = height.saturating_sub(2) as usize;
+                    let start = picker.selected.saturating_sub(visible / 2);
+                    let end = (start + visible).min(picker.schemas.len());
+                    let mut lines = Vec::new();
+                    lines.push(Line::from("Select Neon schema: Up/Down, Enter, Esc"));
+                    for (i, s) in picker.schemas[start..end].iter().enumerate() {
+                        let idx = start + i;
+                        if idx == picker.selected {
+                            lines.push(Line::from(ratatui::text::Span::styled(format!("> {}", s), Style::default().fg(ratatui::style::Color::Black).bg(ratatui::style::Color::Cyan))));
+                        } else {
+                            lines.push(Line::from(format!("  {}", s)));
+                        }
+                    }
+                    let block = Block::default().borders(Borders::ALL).title("Neon Schemas");
+                    let para = Paragraph::new(Text::from(lines)).block(block);
+                    f.render_widget(para, rect);
+                }
+
                 let spinner_frames = ["|", "/", "-", "\\"];
                 let spin = if self.busy { format!(" {}", spinner_frames[self.spinner % spinner_frames.len()]) } else { String::new() };
                 let busy_text = if self.busy { "  [AI sedang bekerja...]" } else { "" };
@@ -318,6 +379,13 @@ impl App {
                 let input_widget = Paragraph::new(self.input.buffer.as_str())
                     .block(Block::default().borders(Borders::ALL).title(input_title));
                 f.render_widget(input_widget, input_area);
+                // show text cursor
+                let cursor_chars = self.input.buffer[..self.input.cursor].chars().count() as u16;
+                let cursor_x = input_area.x + 1 + cursor_chars;
+                let cursor_y = input_area.y + 1;
+                if cursor_x < input_area.x + input_area.width && cursor_y < input_area.y + input_area.height {
+                    f.set_cursor(cursor_x, cursor_y);
+                }
 
                 let status = Paragraph::new(format!("Mode: {:?}", self.mode)).style(Theme::info());
                 let _ = status;
@@ -424,6 +492,36 @@ impl App {
                         }
                         continue;
                     }
+                    if self.neon_schema_picker.is_some() {
+                        match key.code {
+                            KeyCode::Up => {
+                                if let Some(p) = &mut self.neon_schema_picker {
+                                    if p.selected > 0 { p.selected -= 1; }
+                                }
+                            }
+                            KeyCode::Down => {
+                                if let Some(p) = &mut self.neon_schema_picker {
+                                    if p.selected + 1 < p.schemas.len() { p.selected += 1; }
+                                }
+                            }
+                            KeyCode::Enter => {
+                                if let Some(p) = self.neon_schema_picker.take() {
+                                    if let Some(s) = p.schemas.get(p.selected) {
+                                        let s = s.clone();
+                                        std::env::set_var("FELINO_NEON_SCHEMA", &s);
+                                        self.neon_schema = Some(s.clone());
+                                        self.mode = Mode::Direct("neon".to_string());
+                                        self.chat.push(format!("Neon schema set to: {}", s));
+                                        self.chat.push("Switched to neon direct mode".to_string());
+                                    }
+                                }
+                            }
+                            KeyCode::Esc => { self.neon_schema_picker = None; self.chat.push("Neon schema picker closed.".to_string()); }
+                            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => { self.should_quit = true; }
+                            _ => {}
+                        }
+                        continue;
+                    }
                     if self.busy {
                         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
                             self.should_quit = true;
@@ -437,6 +535,25 @@ impl App {
                         KeyCode::Char(c) => self.input.push(c),
                         KeyCode::Backspace => self.input.backspace(),
                         KeyCode::Delete => self.input.delete(),
+                        KeyCode::PageUp => {
+                            self.chat_auto_scroll = false;
+                            self.chat_vscroll = self.chat_vscroll.saturating_sub(10);
+                        }
+                        KeyCode::PageDown => {
+                            self.chat_vscroll = self.chat_vscroll.saturating_add(10);
+                            let total = self.chat.lines.len();
+                            let max_scroll = total.saturating_sub(1);
+                            if self.chat_vscroll >= max_scroll {
+                                self.chat_vscroll = max_scroll;
+                                self.chat_auto_scroll = true;
+                            }
+                        }
+                        KeyCode::Left if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                            self.chat_hscroll = self.chat_hscroll.saturating_sub(4);
+                        }
+                        KeyCode::Right if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                            self.chat_hscroll += 4;
+                        }
                         KeyCode::Left => self.input.move_left(),
                         KeyCode::Right => self.input.move_right(),
                         KeyCode::Home => self.input.move_home(),
@@ -444,6 +561,8 @@ impl App {
                         KeyCode::Enter => {
                             let line = self.input.buffer.clone();
                             self.input.clear();
+                            self.chat_auto_scroll = true;
+                            self.chat_hscroll = 0;
                             self.handle_input(&line).await;
                         }
                         KeyCode::Esc => self.input.clear(),
@@ -456,6 +575,51 @@ impl App {
         disable_raw_mode()?;
         stdout().execute(LeaveAlternateScreen)?;
         Ok(())
+    }
+
+    fn push_neon_result(&mut self, result: &str) {
+        let colors = [
+            ratatui::style::Color::Cyan,
+            ratatui::style::Color::Green,
+            ratatui::style::Color::Yellow,
+            ratatui::style::Color::Magenta,
+            ratatui::style::Color::Blue,
+        ];
+        for (i, line) in result.lines().enumerate() {
+            if line.trim().is_empty() {
+                self.chat.push(ratatui::text::Line::from(""));
+                continue;
+            }
+            if !line.contains('|') {
+                self.chat.push(ratatui::text::Line::from(ratatui::text::Span::styled(
+                    line.to_string(),
+                    ratatui::style::Style::default().fg(ratatui::style::Color::Cyan),
+                )));
+                continue;
+            }
+            let is_header = i == 0;
+            let mut spans: Vec<ratatui::text::Span> = Vec::new();
+            for (ci, col) in line.split(" | ").enumerate() {
+                // keep padding for alignment
+                let (fg, bg) = if is_header {
+                    (ratatui::style::Color::White, Some(ratatui::style::Color::Blue))
+                } else {
+                    (colors[ci % colors.len()], None)
+                };
+                let mut style = ratatui::style::Style::default().fg(fg);
+                if let Some(bg) = bg {
+                    style = style.bg(bg);
+                }
+                if is_header {
+                    style = style.add_modifier(ratatui::style::Modifier::BOLD);
+                }
+                if ci > 0 {
+                    spans.push(ratatui::text::Span::raw(" | "));
+                }
+                spans.push(ratatui::text::Span::styled(col.to_string(), style));
+            }
+            self.chat.push(ratatui::text::Line::from(spans));
+        }
     }
 
     async fn handle_input(&mut self, line: &str) {
@@ -491,7 +655,13 @@ impl App {
                 Mode::Direct(plugin) => {
                     let p = plugin.clone();
                     match crate::plugin_manager::dispatcher::Dispatcher::dispatch_command(&self.registry, &self.ctx, &format!("/{}", p), line).await {
-                        Ok(r) => self.chat.push(r),
+                        Ok(r) => {
+                            if p == "neon" {
+                                self.push_neon_result(&r);
+                            } else {
+                                self.chat.push(r);
+                            }
+                        }
                         Err(e) => self.chat.push(format!("Error: {}", e)),
                     }
                 }
@@ -559,14 +729,40 @@ impl App {
                 }
             }
             "/neon" | "/firestore" | "/rtdb" | "/shell" | "/arduino" | "/mcp" => {
-                if args.is_empty() {
+                if cmd == "/neon" && args.is_empty() {
+                    // open schema picker
+                    if self.busy {
+                        self.chat.push("Busy, please wait...".to_string());
+                        return;
+                    }
+                    let conn = crate::modules::neon::neon_connection_string();
+                    match conn {
+                        Some(c) => {
+                            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                            self.pending = Some(rx);
+                            self.busy = true;
+                            tokio::spawn(async move {
+                                let res = crate::modules::neon::fetch_schemas(&c).await.map_err(|e| e.to_string());
+                                let _ = tx.send(PendingResult::NeonSchemas(res));
+                            });
+                            self.chat.push("Fetching Neon schemas...".to_string());
+                        }
+                        None => self.chat.push("Neon connection not configured. Set DATABASE_URL or FELINO_NEON_DATABASE_URL.".to_string()),
+                    }
+                } else if args.is_empty() {
                     let name = cmd.trim_start_matches('/');
                     self.mode = Mode::Direct(name.to_string());
                     self.chat.push(format!("Switched to {} direct mode", name));
                 } else {
                     // dispatch
                     match crate::plugin_manager::dispatcher::Dispatcher::dispatch_command(&self.registry, &self.ctx, cmd, args).await {
-                        Ok(r) => self.chat.push(r),
+                        Ok(r) => {
+                            if cmd == "/neon" {
+                                self.push_neon_result(&r);
+                            } else {
+                                self.chat.push(r);
+                            }
+                        }
                         Err(e) => self.chat.push(format!("Error: {}", e)),
                     }
                 }
