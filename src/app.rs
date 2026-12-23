@@ -18,7 +18,8 @@ use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScree
 use crossterm::ExecutableCommand;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::Span;
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::Terminal;
@@ -78,6 +79,102 @@ pub struct App {
     pub chat_auto_scroll: bool,
     pub current_tool: Option<String>,
     pub tool_status: std::sync::Arc<tokio::sync::Mutex<Option<String>>>,
+}
+
+fn highlight_code(lang: &str, line: &str) -> Line<'static> {
+    let keywords: &[&str] = match lang {
+        "sql" | "postgresql" | "postgres" | "psql" => &[
+            "CREATE", "TABLE", "IF", "NOT", "EXISTS", "PRIMARY", "KEY", "INTEGER", "TEXT",
+            "VARCHAR", "BOOLEAN", "DEFAULT", "NULL", "REFERENCES", "UNIQUE", "INDEX", "SELECT",
+            "FROM", "WHERE", "ORDER", "BY", "LIMIT", "INSERT", "INTO", "VALUES", "UPDATE", "SET",
+            "DELETE", "JOIN", "ON", "GROUP", "HAVING", "AND", "OR",
+        ],
+        "python" | "py" => &[
+            "def", "class", "import", "from", "if", "else", "elif", "for", "while", "return",
+            "print", "with", "as", "try", "except", "raise", "pass", "None", "True", "False",
+            "and", "or", "not", "in", "is",
+        ],
+        "rust" | "rs" => &[
+            "fn", "let", "mut", "struct", "impl", "use", "pub", "mod", "match", "if", "else",
+            "for", "while", "return", "true", "false", "Some", "None", "Ok", "Err",
+        ],
+        "javascript" | "js" | "node" => &[
+            "function", "const", "let", "var", "if", "else", "for", "while", "return", "true",
+            "false", "null", "undefined", "import", "export", "class", "new",
+        ],
+        "go" => &[
+            "func", "package", "import", "var", "const", "if", "else", "for", "return", "struct",
+            "type", "range", "true", "false", "nil",
+        ],
+        _ => &[],
+    };
+
+    let chars: Vec<char> = line.chars().collect();
+    let n = chars.len();
+    let mut i = 0;
+    let mut spans: Vec<Span<'static>> = Vec::new();
+
+    while i < n {
+        // line comments
+        if i + 1 < n && chars[i] == '-' && chars[i + 1] == '-' {
+            let rest: String = chars[i..].iter().collect();
+            spans.push(Span::styled(rest, Style::default().fg(Color::DarkGray)));
+            break;
+        }
+        if chars[i] == '#' {
+            let rest: String = chars[i..].iter().collect();
+            spans.push(Span::styled(rest, Style::default().fg(Color::DarkGray)));
+            break;
+        }
+        if i + 1 < n && chars[i] == '/' && chars[i + 1] == '/' {
+            let rest: String = chars[i..].iter().collect();
+            spans.push(Span::styled(rest, Style::default().fg(Color::DarkGray)));
+            break;
+        }
+
+        // strings
+        if chars[i] == '\'' || chars[i] == '"' {
+            let quote = chars[i];
+            let start = i;
+            i += 1;
+            while i < n && chars[i] != quote {
+                i += 1;
+            }
+            if i < n {
+                i += 1;
+            }
+            let s: String = chars[start..i].iter().collect();
+            spans.push(Span::styled(s, Style::default().fg(Color::Green)));
+            continue;
+        }
+
+        // words / identifiers
+        if chars[i].is_alphanumeric() || chars[i] == '_' {
+            let start = i;
+            while i < n && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            let style = if keywords.iter().any(|k| k.eq_ignore_ascii_case(&word)) {
+                Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD)
+            } else if word.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                Style::default().fg(Color::Yellow)
+            } else {
+                Style::default().fg(Color::Cyan)
+            };
+            spans.push(Span::styled(word, style));
+            continue;
+        }
+
+        // other characters
+        spans.push(Span::styled(chars[i].to_string(), Style::default().fg(Color::Gray)));
+        i += 1;
+    }
+
+    if spans.is_empty() {
+        spans.push(Span::raw("".to_string()));
+    }
+    Line::from(spans)
 }
 
 impl App {
@@ -261,22 +358,33 @@ impl App {
                 // chat
                 // Highlight fenced code blocks (DDL/code) for readability.
                 let mut in_code = false;
+                let mut code_lang = String::new();
                 let mut styled_lines: Vec<Line<'static>> = Vec::new();
-                for mut line in self.chat.lines.clone() {
+                for line in self.chat.lines.clone() {
                     let content: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
                     let trimmed = content.trim_start();
                     if trimmed.starts_with("```") {
-                        in_code = !in_code;
-                        line.style = Style::default().fg(Color::DarkGray);
-                        styled_lines.push(line);
+                        if in_code {
+                            in_code = false;
+                            code_lang.clear();
+                        } else {
+                            in_code = true;
+                            code_lang = trimmed.trim_start_matches('`').trim().to_lowercase();
+                        }
+                        let mut fence_line = line;
+                        fence_line.style = Style::default().fg(Color::DarkGray).bg(Color::Rgb(24, 24, 32));
+                        styled_lines.push(fence_line);
                         continue;
                     }
                     if in_code {
-                        let spans: Vec<_> = line.spans.into_iter().map(|mut s| {
-                            s.style = s.style.patch(Style::default().fg(Color::Cyan));
-                            s
-                        }).collect();
-                        styled_lines.push(Line::from(spans));
+                        let mut hl = highlight_code(&code_lang, &content);
+                        hl.style = hl.style.patch(Style::default().bg(Color::Rgb(24, 24, 32)));
+                        // indent code lines
+                        let mut spans = vec![Span::styled("  ".to_string(), Style::default().bg(Color::Rgb(24, 24, 32)))];
+                        spans.extend(hl.spans);
+                        let mut new_line = Line::from(spans);
+                        new_line.style = Style::default().bg(Color::Rgb(24, 24, 32));
+                        styled_lines.push(new_line);
                     } else {
                         styled_lines.push(line);
                     }
