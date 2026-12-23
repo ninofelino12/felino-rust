@@ -21,7 +21,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 use ratatui::text::{Line, Text};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Terminal;
 use std::io::stdout;
 
@@ -359,7 +359,8 @@ impl App {
                 // Highlight fenced code blocks (DDL/code) for readability.
                 let mut in_code = false;
                 let mut code_lang = String::new();
-                let mut styled_lines: Vec<Line<'static>> = Vec::new();
+                let mut display_lines: Vec<Line<'static>> = Vec::new();
+                let width = main_area.width.saturating_sub(2) as usize;
                 for line in self.chat.lines.clone() {
                     let content: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
                     let trimmed = content.trim_start();
@@ -371,29 +372,68 @@ impl App {
                             in_code = true;
                             code_lang = trimmed.trim_start_matches('`').trim().to_lowercase();
                         }
-                        let mut fence_line = line;
-                        fence_line.style = Style::default().fg(Color::DarkGray).bg(Color::Rgb(24, 24, 32));
-                        styled_lines.push(fence_line);
+                        let _alignment = line.alignment;
+                        let fence_spans: Vec<_> = line.spans.into_iter().map(|mut s| {
+                            s.style = s.style.patch(Style::default().fg(Color::DarkGray).bg(Color::Rgb(24, 24, 32)));
+                            s
+                        }).collect();
+                        let fence_spans = if fence_spans.is_empty() {
+                            vec![Span::styled("".to_string(), Style::default().fg(Color::DarkGray).bg(Color::Rgb(24, 24, 32)))]
+                        } else {
+                            fence_spans
+                        };
+                        let mut fence_line = Line::from(fence_spans);
+                        fence_line.alignment = _alignment;
+                        display_lines.push(fence_line);
                         continue;
                     }
                     if in_code {
                         let mut hl = highlight_code(&code_lang, &content);
-                        hl.style = hl.style.patch(Style::default().bg(Color::Rgb(24, 24, 32)));
-                        // indent code lines
+                        let mut hl_spans: Vec<_> = hl.spans.into_iter().map(|mut s| {
+                            s.style = s.style.patch(Style::default().bg(Color::Rgb(24, 24, 32)));
+                            s
+                        }).collect();
                         let mut spans = vec![Span::styled("  ".to_string(), Style::default().bg(Color::Rgb(24, 24, 32)))];
-                        spans.extend(hl.spans);
-                        let mut new_line = Line::from(spans);
-                        new_line.style = Style::default().bg(Color::Rgb(24, 24, 32));
-                        styled_lines.push(new_line);
+                        spans.append(&mut hl_spans);
+                        let new_line = Line::from(spans);
+                        display_lines.push(new_line);
+                        continue;
+                    }
+
+                    // Keep table-like or wide structured lines unsplit for column style.
+                    let is_table_like = content.contains("  ") && content.chars().count() > width;
+                    if line.spans.len() == 1 && !is_table_like && width > 0 && content.chars().count() > width {
+                        let base_style = line.spans.first().map(|s| s.style).unwrap_or_default();
+                        let mut current = String::new();
+                        let mut wrapped: Vec<String> = Vec::new();
+                        for word in content.split_whitespace() {
+                            if current.is_empty() {
+                                current = word.to_string();
+                            } else if current.chars().count() + 1 + word.chars().count() <= width {
+                                current.push(' ');
+                                current.push_str(word);
+                            } else {
+                                wrapped.push(current);
+                                current = word.to_string();
+                            }
+                        }
+                        if !current.is_empty() {
+                            wrapped.push(current);
+                        }
+                        if wrapped.is_empty() {
+                            wrapped.push(content.clone());
+                        }
+                        for w in wrapped {
+                            display_lines.push(Line::from(Span::styled(w, base_style)));
+                        }
                     } else {
-                        styled_lines.push(line);
+                        display_lines.push(line);
                     }
                 }
-                let text = Text::from(styled_lines);
+                let text = Text::from(display_lines);
                 let chat_widget = Paragraph::new(text)
                     .block(Block::default().borders(Borders::ALL).title("FELINO"))
-                    .wrap(Wrap { trim: false })
-                    .scroll((self.chat_vscroll as u16, 0));
+                    .scroll((self.chat_vscroll as u16, self.chat_hscroll as u16));
                 f.render_widget(chat_widget, main_area);
 
                 // palette / footer status
