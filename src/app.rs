@@ -262,7 +262,8 @@ impl App {
                 let text = Text::from(self.chat.lines.clone());
                 let chat_widget = Paragraph::new(text)
                     .block(Block::default().borders(Borders::ALL).title("FELINO"))
-                    .scroll((self.chat_vscroll as u16, self.chat_hscroll as u16));
+                    .wrap(Wrap { trim: false })
+                    .scroll((self.chat_vscroll as u16, 0));
                 f.render_widget(chat_widget, main_area);
 
                 // palette / footer status
