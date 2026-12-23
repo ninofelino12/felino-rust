@@ -176,41 +176,18 @@ impl Plugin for ShellPlugin {
                     std::fs::write(dir.join("package.json"), format!("{{\n  \"name\": \"{}\",\n  \"version\": \"1.0.0\",\n  \"main\": \"index.js\"\n}}\n", name))?;
                 }
                 "python" => {
-                    // Odoo-style module structure
-                    std::fs::create_dir_all(dir.join("models"))?;
-                    std::fs::create_dir_all(dir.join("views"))?;
-                    std::fs::create_dir_all(dir.join("controllers"))?;
-                    std::fs::create_dir_all(dir.join("security"))?;
-                    std::fs::create_dir_all(dir.join("data"))?;
-
-                    let manifest = format!(
-                        "{{\n  'name': '{}',\n  'version': '1.0',\n  'summary': '{}',\n  'depends': [],\n  'data': ['security/ir.model.access.csv', 'views/views.xml'],\n  'installable': True,\n  'application': True,\n}}\n",
-                        name, spec.lines().next().unwrap_or(name)
-                    );
-                    std::fs::write(dir.join("__manifest__.py"), manifest)?;
-                    std::fs::write(dir.join("__init__.py"), "from . import models\nfrom . import controllers\n")?;
-                    std::fs::write(dir.join("models/__init__.py"), "from . import models\n")?;
-
-                    let model_code = if use_neon {
-                        format!(
-                            "import psycopg2\n\nDB_DSN = 'postgresql://user:pass@host/dbname'  # set Neon connection string\n\ndef get_conn():\n    return psycopg2.connect(DB_DSN)\n\n# Odoo-style model placeholder\nclass {}Model:\n    def __init__(self):\n        pass\n",
-                            name
-                        )
+                    // Generic app with database; Odoo-style table names, no Odoo module.
+                    let db_code = if use_neon {
+                        "import psycopg2\n\nDB_DSN = 'postgresql://user:pass@host/dbname'  # set Neon connection string\n\ndef get_conn():\n    return psycopg2.connect(DB_DSN)\n\ndef init_db():\n    conn = get_conn()\n    cur = conn.cursor()\n    with open('schema.sql') as f:\n        cur.execute(f.read())\n    conn.commit()\n    conn.close()\n".to_string()
                     } else {
-                        format!(
-                            "import sqlite3\nimport os\n\nDB_PATH = os.path.join(os.path.dirname(__file__), '..', 'app.db')\n\ndef get_conn():\n    return sqlite3.connect(DB_PATH)\n\ndef init_db():\n    conn = get_conn()\n    cur = conn.cursor()\n    cur.execute('CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, name TEXT)')\n    conn.commit()\n    conn.close()\n\n# Odoo-style model placeholder\nclass {}Model:\n    def __init__(self):\n        pass\n",
-                            name
-                        )
+                        "import sqlite3\nimport os\n\nDB_PATH = os.path.join(os.path.dirname(__file__), 'app.db')\n\ndef get_conn():\n    return sqlite3.connect(DB_PATH)\n\ndef init_db():\n    conn = get_conn()\n    cur = conn.cursor()\n    with open('schema.sql') as f:\n        cur.executescript(f.read())\n    conn.commit()\n    conn.close()\n".to_string()
                     };
-                    std::fs::write(dir.join("models/models.py"), model_code)?;
-                    std::fs::write(dir.join("controllers/__init__.py"), "")?;
-                    std::fs::write(dir.join("controllers/controllers.py"), "# HTTP controllers (Odoo-style)\n")?;
-                    std::fs::write(dir.join("views/views.xml"), "<?xml version=\"1.0\"?>\n<odoo>\n  <data>\n  </data>\n</odoo>\n")?;
-                    std::fs::write(dir.join("security/ir.model.access.csv"), "id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink\n")?;
+                    std::fs::write(dir.join("db.py"), db_code)?;
+                    std::fs::write(dir.join("schema.sql"), "-- Odoo-style table names, e.g. res_partner\nCREATE TABLE IF NOT EXISTS res_partner (\n    id INTEGER PRIMARY KEY,\n    name TEXT NOT NULL\n);\n")?;
                     let main_code = if is_calc {
                         "import sys\ndef calc(a,op,b):\n    a=float(a);b=float(b)\n    if op=='+':return a+b\n    if op=='-':return a-b\n    if op=='*':return a*b\n    if op=='/':\n        if b==0:raise ZeroDivisionError('division by zero')\n        return a/b\n    raise ValueError('unknown operator')\nwhile True:\n    try: line=input('> ').strip()\n    except EOFError: break\n    if line in ('quit','exit'): break\n    p=line.split()\n    if len(p)!=3: print('format: <num> <op> <num>'); continue\n    try: print('= ',calc(p[0],p[1],p[2]))\n    except Exception as e: print(e)\n".to_string()
                     } else {
-                        "from models.models import init_db\nif __name__ == '__main__':\n    init_db()\n    print('App initialized with {} database')\n".replace("{}", db_kind.as_str())
+                        "from db import init_db\nif __name__ == '__main__':\n    init_db()\n    print('App initialized with {} database')\n".replace("{}", db_kind.as_str())
                     };
                     std::fs::write(dir.join("main.py"), main_code)?;
                     let reqs = if use_neon { "psycopg2-binary\n" } else { "" };

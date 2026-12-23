@@ -83,7 +83,9 @@ AI Core memilih tool dari Tool Registry, lalu Plugin Manager melakukan dispatch.
 
 ## 5.0 Aturan Database dan Schema
 
-- Jika prompt tidak menyebut Neon, gunakan SQLite dan struktur modul bergaya Odoo.
+- Jika prompt tidak menyebut Neon, gunakan SQLite; jika menyebut Neon, gunakan Neon/Postgres.
+- Penamaan tabel mengikuti gaya Odoo (mis. res_partner, sale_order), tetapi jangan buat modul Odoo.
+- Saat membuat database, tampilkan DDL.
 - Jika menyebut Neon, gunakan Neon/Postgres.
 - Saat diminta membuat schema, jangan eksekusi langsung ke database; buat di kode/file.
 
