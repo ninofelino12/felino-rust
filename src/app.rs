@@ -18,7 +18,7 @@ use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScree
 use crossterm::ExecutableCommand;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::Terminal;
@@ -115,7 +115,7 @@ impl App {
         let tools = ToolRegistry::new();
         tools.refresh_from_plugins(&registry).await;
         let provider = Provider::new(ProviderConfig::from_env());
-        let context = ContextManager::new("You are FELINO, a helpful terminal AI assistant. Use tools when needed. You can create an application from a user prompt or a PRD file using create_app (and read_file to read a PRD), implement or change files with create_file, and compile with compile_app. Prefer: create_app to scaffold, create_file to write the actual code for the requested app, then compile_app to build. Do not leave the default hello-world code when the user asks for a specific app. Database rule: if the user prompt does not mention Neon, use SQLite; if it mentions Neon, use Neon/Postgres. Table naming follows Odoo style (e.g. res_partner, sale_order), but do not create an Odoo module structure. When creating a database, display the DDL. Schema rule: when asked to create a schema, do not execute it directly on a database; generate it in code/files (SQLite by default unless Neon is mentioned), and show the DDL. create_app returns the project structure; show that structure in your response. Place generated apps under ~/home/workspace unless the user gives another path. HTML style rule: when generating HTML, use a mobile-first minimal modern style; tables follow Odoo style (clean grid, header emphasis, zebra rows, compact spacing); use vanilla CSS only (no frameworks).");
+        let context = ContextManager::new("You are FELINO, a helpful terminal AI assistant. Use tools when needed. You can create an application from a user prompt or a PRD file using create_app (and read_file to read a PRD), implement or change files with create_file, and compile with compile_app. Prefer: create_app to scaffold, create_file to write the actual code for the requested app, then compile_app to build. Do not leave the default hello-world code when the user asks for a specific app. Database rule: if the user prompt does not mention Neon, use SQLite; if it mentions Neon, use Neon/Postgres. Table naming follows Odoo style (e.g. res_partner, sale_order), but do not create an Odoo module structure. When creating a database, display the DDL in a fenced code block. Schema rule: when asked to create a schema, do not execute it directly on a database; generate it in code/files (SQLite by default unless Neon is mentioned), and show the DDL. create_app returns the project structure; show that structure in your response. Place generated apps under ~/home/workspace unless the user gives another path. HTML style rule: when generating HTML, use a mobile-first minimal modern style; tables follow Odoo style (clean grid, header emphasis, zebra rows, compact spacing); use vanilla CSS only (no frameworks).");
         let orchestrator_tools = tools;
         let tool_status = std::sync::Arc::new(tokio::sync::Mutex::new(None));
         let approval_shared = std::sync::Arc::new(tokio::sync::Mutex::new(None));
@@ -259,7 +259,29 @@ impl App {
             terminal.draw(|f| {
                 let (main_area, input_area, status_area) = layout::main_layout(f.size());
                 // chat
-                let text = Text::from(self.chat.lines.clone());
+                // Highlight fenced code blocks (DDL/code) for readability.
+                let mut in_code = false;
+                let mut styled_lines: Vec<Line<'static>> = Vec::new();
+                for mut line in self.chat.lines.clone() {
+                    let content: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+                    let trimmed = content.trim_start();
+                    if trimmed.starts_with("```") {
+                        in_code = !in_code;
+                        line.style = Style::default().fg(Color::DarkGray);
+                        styled_lines.push(line);
+                        continue;
+                    }
+                    if in_code {
+                        let spans: Vec<_> = line.spans.into_iter().map(|mut s| {
+                            s.style = s.style.patch(Style::default().fg(Color::Cyan));
+                            s
+                        }).collect();
+                        styled_lines.push(Line::from(spans));
+                    } else {
+                        styled_lines.push(line);
+                    }
+                }
+                let text = Text::from(styled_lines);
                 let chat_widget = Paragraph::new(text)
                     .block(Block::default().borders(Borders::ALL).title("FELINO"))
                     .wrap(Wrap { trim: false })
