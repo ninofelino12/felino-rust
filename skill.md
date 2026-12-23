@@ -81,6 +81,12 @@ AI Core memilih tool dari Tool Registry, lalu Plugin Manager melakukan dispatch.
 3. Tambahkan command ke palette (`tui/menu.rs`).
 4. Tambahkan ke dokumentasi ini dan `prd.md`.
 
+## 5.0 Aturan Database dan Schema
+
+- Jika prompt tidak menyebut Neon, gunakan SQLite dan struktur modul bergaya Odoo.
+- Jika menyebut Neon, gunakan Neon/Postgres.
+- Saat diminta membuat schema, jangan eksekusi langsung ke database; buat di kode/file.
+
 ## 5.1 Gaya HTML
 
 - Mobile-first, minimalis, modern.
