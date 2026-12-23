@@ -81,6 +81,12 @@ AI Core memilih tool dari Tool Registry, lalu Plugin Manager melakukan dispatch.
 3. Tambahkan command ke palette (`tui/menu.rs`).
 4. Tambahkan ke dokumentasi ini dan `prd.md`.
 
+## 5.1 Gaya HTML
+
+- Mobile-first, minimalis, modern.
+- Tabel mengikuti gaya Odoo: grid bersih, header tegas, zebra rows, spasi rapat.
+- Gunakan CSS vanilla (tanpa framework).
+
 ## 6. Batasan
 
 - Versi 1.0 hanya mendukung plugin berbasis Rust trait dalam satu repository.
